@@ -12,7 +12,8 @@ import traceback
 from pathlib import Path
 
 from . import access, files, gate, origin, run
-from .admin import Admin
+from . import roster as rosters
+from .admin import Admin, load_prompt
 from .bus import Bus
 from .core import HOME, HubError, Store, load_config, load_roster, log, make_msg, member
 from .lease import Lease
@@ -24,7 +25,7 @@ STATE_WORDS = {"waiting_approval": "正在等对方批准", "running": "开始�
 
 class Hub:
     def __init__(self):
-        self.cfg, self.roster, self.store = load_config(), load_roster(), Store()
+        self.cfg, self.roster, self.store = load_config(), rosters.settle(load_roster()), Store()
         self.me = member(self.roster, self.cfg["me"])["name"]
         self.bus = Bus(self.cfg, self.roster, self.store, self.on_msg)
         self.admin = Admin(self.cfg, self.roster, self.store)
@@ -33,6 +34,7 @@ class Hub:
                            self.cfg["stepdown_sec"], self.cfg["takeover_sec"], time.time)
         self.lease_lock = threading.Lock()
         self.super_starting = False
+        self.roster_lock, self.synced = threading.Lock(), {}  # 对方名字 → 上次发名册时双方的指纹
         self.beats, self.known_offline = {}, set()
         self.folder_locks, self.folder_guard = {}, threading.Lock()
         self.halt = threading.Event()
@@ -66,6 +68,7 @@ class Hub:
             with self.lease_lock:
                 self.lease.seen(peer, b["is_super"], b["super_ok"])
             self.beats[peer] = {"ts": time.time(), **b}
+            self.offer_roster(peer, b.get("roster"))
             return
         if t == "ack":
             self.store.run("UPDATE tasks SET state='acked' WHERE id=? AND dir='out' AND state='sent'", (b["ref"],))
@@ -85,10 +88,54 @@ class Hub:
             else:
                 self.store.set_task(b["ref"], state="done" if b["ok"] else "failed", result=b["text"])
                 self.bg("取回结果文件", self.take_result, peer, task, b)
+        elif t == "roster":
+            self.take_roster(peer, b)
         elif t == "escalate":
             self.bg("处理上报", self.judge, peer, b)
         elif t == "verdict":
             self.store.tell(f"super admin（{peer}）说：{b['text']}")
+
+    # ---------- 名册 ----------
+    def offer_roster(self, peer: str, theirs) -> None:
+        """心跳里的指纹和我的不一样，就把我的名册发给他。旧版程序没有指纹，也不认这种消息，不发。"""
+        if peer == self.me or not theirs:
+            return
+        with self.roster_lock:
+            pair = (theirs, rosters.fingerprint(self.roster))
+            if pair[0] == pair[1] or self.synced.get(peer) == pair:
+                return
+            self.synced[peer] = pair
+            body = {"members": self.roster["members"], "removed": self.roster["removed"]}
+        self.post("roster", peer, body)
+
+    def take_roster(self, peer: str, b: dict) -> None:
+        theirs = rosters.check(b)
+        with self.roster_lock:
+            new, notes = rosters.merge(self.roster, theirs, self.me)
+            old = {m["name"] for m in self.roster["members"]}
+            now = {m["name"] for m in new["members"]}
+            if rosters.fingerprint(new) != rosters.fingerprint(self.roster):
+                rosters.save(new)
+                # 收发、admin、super 共用这一个字典，就地换掉里面的内容
+                self.roster["removed"] = new["removed"]
+                self.roster["members"] = new["members"]
+                with self.lease_lock:
+                    self.lease.set_order([m["name"] for m in new["members"]])
+                for who, name in ((self.admin, "admin"), (self.super, "super")):
+                    who.resident.set_prompt(load_prompt(name, self.cfg, self.roster))
+        for n in sorted(old - now):
+            self.store.run("UPDATE msgs SET acked=1 WHERE dir='out' AND peer=? AND acked=0", (n,))  # 没人收了，别再重发
+            self.beats.pop(n, None)
+            self.known_offline.discard(n)
+        if now != old:
+            words = [f"{w}{'、'.join(sorted(s))}" for w, s in (("新加入 ", now - old), ("移出 ", old - now)) if s]
+            self.store.event("roster", f"{peer} 同步来名册：{'；'.join(words)}")
+            self.store.tell(f"名册已自动更新（从 {peer} 同步）：{'；'.join(words)}。")
+        for n in notes:
+            self.store.event("roster", f"{peer} 同步来名册：{n}")
+            if self.store.get(f"roster.told.{n}") is None:
+                self.store.put(f"roster.told.{n}", True)
+                self.store.tell(f"同步名册时发现：{n}（来自 {peer}）。")
 
     def take_result(self, peer: str, task: dict, b: dict) -> None:
         got = [str(files.get(r, HOME / "files" / task["id"][:8])) for r in b["files"]]
@@ -102,12 +149,20 @@ class Hub:
         self.post("verdict", peer, {"ref": b["ref"], "text": text or "知道了，不用处理。"})
 
     # ---------- 发 ----------
+    def _may_send(self, said_id: str, to: str) -> bool:
+        """没派过，或者上次明确没做成。还在路上、做完了、被主人驳回的都不许再派。"""
+        last = self.store.get(f"sent:{said_id}:{to}")
+        if not last:
+            return True
+        t = self.store.one("SELECT state FROM tasks WHERE id=? AND dir='out'", (last,))
+        return bool(t) and t["state"] == "failed"
+
     def do_send(self, a: dict) -> dict:
         to = member(self.roster, a["to"])["name"]
         if to == self.me:
             raise HubError("派活：对象是本机自己，直接在本机做就行")
         said = sorted(origin.pick(a["session_id"], a["msg_ids"] or None), key=lambda s: s["ts"])
-        dup = [s["id"] for s in said if self.store.get(f"sent:{s['id']}:{to}")]
+        dup = [s["id"] for s in said if not self._may_send(s["id"], to)]
         if dup:
             raise HubError(f"派活：这句话已经派给 {to} 过一次（{dup[0][:8]}），同一句话不重复派")
         text = "\n\n".join(s["text"] for s in said)
@@ -272,7 +327,9 @@ class Hub:
     def beat(self) -> None:
         with self.lease_lock:
             is_super = self.lease.is_super
-        self.bus.beat(make_msg("beat", self.me, "*", {"admin_ok": self.admin.ok(), "is_super": is_super,
+        with self.roster_lock:
+            mark = rosters.fingerprint(self.roster)
+        self.bus.beat(make_msg("beat", self.me, "*", {"roster": mark, "admin_ok": self.admin.ok(), "is_super": is_super,
                                                       "super_ok": self.super.ok() or self.super_starting if is_super else True}))
 
     def patrol(self) -> None:

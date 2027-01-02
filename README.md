@@ -42,7 +42,9 @@
    ./install.sh join invite.json
    ```
 
-5. 它最后会打印一行 `./install.sh register '…'`，**已加入的每台电脑**都要在本仓库目录里运行一次。
+5. 它最后会打印一行 `./install.sh register '…'`，在**任意一台**已加入的电脑上、本仓库目录里运行一次，其他成员几分钟内自动同步。移出用 `./install.sh remove <名字>`。
+
+名册里任何一台登记的人，大家都会自动接受，所以只邀请信得过的人。新人派来的任务默认仍要主人批准。
 
 装好后新开一个 Claude 对话，说「加载 claude-hub」。更新程序用 `./install.sh update`，卸载用 `./install.sh uninstall`（保留数据）。
 

@@ -33,7 +33,7 @@ DEFAULTS = {
     "patrol_sec": 600, "resend_sec": 3600, "task_timeout_sec": 3600, "resident_max_turns": 200,
     "worker_network_allow": [], "worker_extra_read": [],
 }
-HUB_MODULES = "__init__ core sign origin bus ntfy files access gate run resident admin lease super cli main".split()
+HUB_MODULES = "__init__ core sign origin bus ntfy files access gate run resident admin lease super cli main roster talks".split()
 MIN_CLAUDE = (2, 1, 358)                 # 文件夹隔离是在这个版本上实测的，更旧的可能不认那些设置
 # 接第三方模型（如 DeepSeek）时要带给后台的设置
 MODEL_VARS = re.compile(r"ANTHROPIC_[A-Z0-9_]+|API_TIMEOUT_MS|HTTPS?_PROXY|NO_PROXY|"
@@ -97,7 +97,8 @@ def check_names(name, aliases, members: list) -> None:
 
 
 def new_member(name: str, aliases: list, pubkey: str) -> dict:
-    return {"name": name, "aliases": aliases, "pubkey": pubkey, "inbox_topic": f"hub-in-{name}"}
+    return {"name": name, "aliases": aliases, "pubkey": pubkey, "inbox_topic": f"hub-in-{name}",
+            "since": round(time.time())}  # 加入时间，决定接任顺序
 
 
 def installed() -> dict:
@@ -452,7 +453,7 @@ def cmd_join(a) -> int:
     me = setup(claude, name, aliases, server, token, members, beat, croc)
     code = finish()
     line = json.dumps(me, ensure_ascii=False, separators=(",", ":"))
-    print(f"\n还差一步：把下面这一行发给邀请你的人，让他在程序目录里运行（其他已加入的成员也要运行一次）：\n"
+    print(f"\n还差一步：把下面这一行发给邀请你的人，让他在程序目录里运行，其他成员会自动同步：\n"
           f"./install.sh register {shlex.quote(line)}\n\n"
           f"邀请文件里有凭据，现在请删掉它：{Path(a.invite).expanduser().absolute()}")
     return code
@@ -468,17 +469,36 @@ def cmd_register(a) -> int:
     if not isinstance(pubkey, str) or not pubkey.startswith("ssh-ed25519 ") or len(pubkey.splitlines()) != 1:
         raise Fail("登记成员：公钥格式不对，应该是一行、以 ssh-ed25519 开头。")
     roster = read_json(DATA / "roster.json", "读取名册")
-    entry = {"name": name, "aliases": aliases, "pubkey": pubkey, "inbox_topic": topic}
-    if entry in roster["members"]:
+    entry = {"name": name, "aliases": aliases, "pubkey": pubkey, "inbox_topic": topic, "since": m.get("since", round(time.time()))}
+    if any(all(x[k] == entry[k] for k in ("name", "aliases", "pubkey", "inbox_topic")) for x in roster["members"]):
         print(f"{name} 已经登记过了，不用再做。（如果上次重启失败，请运行 install.sh update。）")
         return 0
+    if pubkey.split()[:2] in [r["pubkey"].split()[:2] for r in roster.get("removed", [])]:
+        raise Fail(f"登记成员：{name} 这把钥匙之前被移出过，不能再用。请对方卸载、删掉 ~/.claude-hub 后用新邀请重装。")
     check_names(name, aliases, roster["members"])
     if topic != f"hub-in-{name}":
         raise Fail(f"登记成员：收件频道应该是 hub-in-{name}。")
     roster["members"].append(entry)
     write_json(DATA / "roster.json", roster)
     restart()
-    print(f"已登记 {name}，后台程序已重启。")
+    print(f"已登记 {name}，后台程序已重启。其他成员几分钟内会自动更新名册，不用再各自登记（对方要是旧版程序，得先 install.sh update）。")
+    return 0
+
+
+def cmd_remove(a) -> int:
+    cfg = installed()
+    roster = read_json(DATA / "roster.json", "读取名册")
+    if a.name == cfg["me"]:
+        raise Fail("移出成员：不能移出自己。这台不想用了请运行 install.sh uninstall。")
+    gone = next((m for m in roster["members"] if m["name"] == a.name), None)
+    if gone is None:
+        raise Fail(f"移出成员：名册里没有 {a.name}，现有 {'、'.join(m['name'] for m in roster['members'])}。")
+    roster["members"].remove(gone)
+    roster["removed"] = [*roster.get("removed", []), {"name": a.name, "pubkey": " ".join(gone["pubkey"].split()[:2])}]
+    write_json(DATA / "roster.json", roster)
+    restart()
+    print(f"已移出 {a.name}，后台程序已重启。其他成员几分钟内会自动跟上。\n"
+          f"服务器上的账号还在，要彻底断开请在服务器上运行：ntfy user del hub-{a.name}")
     return 0
 
 
@@ -539,6 +559,7 @@ def main(argv: list) -> int:
     sub.choices["invite"].add_argument("--out", required=True, help="邀请文件存到哪")
     add("join", cmd_join, "用邀请文件安装").add_argument("invite", help="邀请文件")
     add("register", cmd_register, "登记新成员").add_argument("json", help="对方给的那一行")
+    add("remove", cmd_remove, "把成员移出名册").add_argument("name", help="名字")
     add("update", cmd_update, "更新程序并重启").add_argument(
         "--python", help="后台程序改用哪个 Python（完整路径，3.9 以上）；记进配置，以后更新沿用")
     add("uninstall", cmd_uninstall, "卸载（保留数据）")

@@ -93,6 +93,7 @@ TYPES = {
     "beat": {"admin_ok", "is_super", "super_ok"},
     "escalate": {"ref", "text"},          # admin 上报给现任 super
     "verdict": {"ref", "text"},           # super 的答复
+    "roster": {"members", "removed"},     # 我这里的名册，对方并进自己的
 }
 SIGNED_FIELDS = ("v", "id", "type", "from", "to", "ts", "body")
 

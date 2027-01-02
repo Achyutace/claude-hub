@@ -46,6 +46,7 @@ class Resident:
         self._noise = []               # 最近几行非 JSON 输出，报错时带上
         self._started = False
         self._watcher = None
+        self._new_prompt = False
 
     def _watch(self) -> None:
         """看门：空闲时进程死了没人问它，就永远没人发现。这里发现了就换新对话；救不活就大声记日志，过一会儿再试。"""
@@ -75,6 +76,11 @@ class Resident:
                 "--permission-mode", "dontAsk", "--settings", json.dumps(settings, ensure_ascii=False),
                 "--system-prompt", self.system_prompt]
 
+    def set_prompt(self, text: str) -> None:
+        """换说明。正在跑的对话用的还是旧的，所以下次问之前换一个新对话。"""
+        if text != self.system_prompt:
+            self.system_prompt, self._new_prompt = text, True
+
     def _spawn(self) -> None:
         if not self.cwd.is_dir():
             raise HubError(f"启动常驻对话 {self.name}：工作目录 {self.cwd} 不存在")
@@ -82,6 +88,7 @@ class Resident:
         self.generation += 1
         self._turns = self._stale = self._timeouts = 0
         self._noise = []
+        self._new_prompt = False
         try:
             proc = subprocess.Popen(self._command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
@@ -246,6 +253,8 @@ class Resident:
                 self._renew("进程不在了")
             elif self._turns >= self.max_turns:
                 self._renew(f"已满 {self.max_turns} 轮")
+            elif self._new_prompt:
+                self._renew("名册变了")
             elif self._timeouts >= TIMEOUTS_BEFORE_RENEW:
                 self._renew(f"连续 {self._timeouts} 次超时")
             try:

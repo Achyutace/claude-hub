@@ -174,6 +174,13 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual(p.stat().st_mode & 0o777, want, p)
             self.assertEqual((m.data / "folders.json").read_text().count("[]"), 1)
 
+        self.bad(a.run("remove", "alice"), "不能移出自己")
+        self.bad(a.run("remove", "nobody"), "没有 nobody")
+        self.assertIn("已移出 bob", self.ok(a.run("remove", "bob")).stdout)
+        r = a.json("roster.json")
+        self.assertEqual(([m["name"] for m in r["members"]], [x["name"] for x in r["removed"]]), (["alice"], ["bob"]))
+        self.bad(a.run(*args), "移出过")
+
     # ---------- 装出来的东西 ----------
     def test_program_files_and_plist(self):
         a = self.a

@@ -34,6 +34,16 @@ class Lease:
         self._lost = False            # 已在 seen() 里停职，等 tick() 报告
         self._own_broken = False      # 自己最近一条回声报的是「我是 super 但 super 对话不可用」
 
+    def set_order(self, order):
+        """名册变了：新人排进来，走了的忘掉。"""
+        if self.me not in order:
+            raise HubError(f"更新接任顺序：新顺序 {list(order)} 里没有本机「{self.me}」")
+        self.order = list(order)
+        self._rank = self.order.index(self.me)
+        self._beats = {n: b for n, b in self._beats.items() if n in self.order}
+        if self._incumbent not in self._beats:
+            self._incumbent = None
+
     @property
     def is_super(self):
         return self._super
