@@ -31,9 +31,10 @@ class RunTest(unittest.TestCase):
         self.bin = self.root / "claude"
         self.bin.write_text(FAKE)
         self.bin.chmod(0o755)
-        p = mock.patch.object(core, "HOME", self.data)
-        p.start()
-        self.addCleanup(p.stop)
+        self.talks = self.root / "projects"
+        for p in (mock.patch.object(core, "HOME", self.data), mock.patch.dict(os.environ, CLAUDE_HUB_TRANSCRIPTS=str(self.talks))):
+            p.start()
+            self.addCleanup(p.stop)
         self.cfg = {"claude_bin": str(self.bin), "task_timeout_sec": 20, "worker_network_allow": ["pypi.org"],
                     "worker_extra_read": ["/extra"]}
 
@@ -93,6 +94,34 @@ class RunTest(unittest.TestCase):
         for p in run.settings(str(self.dir), "rwx", self.cfg, "/private/tmp/x")["sandbox"]["filesystem"]["allowRead"]:
             for secret in (home, "/private/tmp", "/private/var/folders", "/Volumes", "/Users/Shared", "/System/Volumes/Data"):
                 self.assertFalse(access.inside(secret, p), p)
+
+    def test_talks(self):
+        """只抽这个文件夹下的对话，只要文字；撞名的目录、命令输出、子代理都不要。"""
+        d = self.talks / "-same-dir-name"
+        d.mkdir(parents=True)
+
+        def say(name, cwd, *entries):
+            (d / f"{name}.jsonl").write_text("".join(json.dumps({"timestamp": "2027-01-01T00:00:00Z", "cwd": cwd, **e}, ensure_ascii=False,
+                                                                separators=(",", ":")) + "\n" for e in entries))
+
+        def msg(kind, content, **more):
+            return {"type": kind, "message": {"content": content}, **more}
+        say("aaaaaaaa-1", str(self.dir), msg("user", "做协作系统<system-reminder>暗</system-reminder>"), {"type": "ai-title", "aiTitle": "新 协作/系统"},
+            msg("assistant", [{"type": "text", "text": "做到第二步"}, {"type": "tool_use", "input": "工具入参"}]),
+            msg("user", [{"type": "tool_result", "content": "密码在此"}]), msg("assistant", "子代理说", isSidechain=True))
+        say("bbbbbbbb-1", str(self.dir / "子目录"), msg("user", "子目录的"))
+        say("cccccccc-1", str(self.dir) + "乙", msg("user", "别的文件夹的"))
+        r = self.go('import glob\nd = json.loads(sys.argv[sys.argv.index("--settings") + 1])["permissions"]["additionalDirectories"][0]\n'
+                    'print(json.dumps({"is_error": False, "total_cost_usd": 0, "result": '
+                    'json.dumps({os.path.basename(f): open(f).read() for f in glob.glob(d + "/*")})}))')
+        got = json.loads(r["text"])
+        self.assertEqual(sorted(n[10:] for n in got), ["_新_协作_系统_aaaaaaaa.md", "_无标题_bbbbbbbb.md"])
+        body = "".join(got.values())
+        for w in ("做协作系统", "做到第二步", "子目录的"):
+            self.assertIn(w, body)
+        for w in ("暗", "工具入参", "密码在此", "子代理说", "别的文件夹的"):
+            self.assertNotIn(w, body)
+        self.assertIn("共 2 个", self.arg("--append-system-prompt"))
 
     def test_text_is_verbatim(self):
         for t in ("/Users/me/a.txt 看一下", "!ls", "@b.txt 改错字", "  前后空格 \n第二行\n"):

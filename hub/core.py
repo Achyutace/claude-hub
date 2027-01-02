@@ -24,7 +24,7 @@ def log(who: str, text: str) -> None:
 
 # ---------- 配置与名册 ----------
 CONFIG_KEYS = {
-    "me": str, "server": str, "token_file": str, "claude_bin": str,
+    "me": str, "server": str, "token_file": str, "claude_bin": str, "python": str,
     "admin_model": str, "super_model": str, "worker_model": str,
     "approval_cmd": list, "approval_timeout_sec": int,
     "heartbeat_sec": int, "stepdown_sec": int, "takeover_sec": int, "patrol_sec": int,

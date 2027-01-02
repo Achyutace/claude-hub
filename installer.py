@@ -26,6 +26,7 @@ MARK = ".claude-hub-app"                 # 目录里有它，才认作是我们�
 CMD_MARK = "# claude-hub-command"        # hub 命令里的标记行
 BEAT_TOPIC = "hub-beat"                  # 频道名规则和 server/setup.sh 一致
 DEFAULTS = {
+    "python": "/usr/bin/python3",         # 后台程序用哪个 Python；update --python 可换
     "admin_model": "sonnet", "super_model": "opus", "worker_model": "sonnet",
     "approval_cmd": ["/usr/bin/python3", str(APP / "approvers/dialog.py")],
     "approval_timeout_sec": 1800, "heartbeat_sec": 60, "stepdown_sec": 120, "takeover_sec": 180,
@@ -152,6 +153,17 @@ def check_version(claude: str) -> None:
         raise Fail(f"检查 claude 版本：现在是「{said[:60]}」，至少要 {want}，否则关不住别人派来的任务。请运行 claude update 后重试。")
 
 
+def check_python(python: str) -> None:
+    if not os.path.isabs(python) or not os.access(python, os.X_OK):
+        raise Fail(f"检查 Python：{python} 不是能运行的程序的完整路径。请运行 install.sh update --python <完整路径> 换一个。")
+    try:
+        r = subprocess.run([python, "-c", "import sys; sys.exit(sys.version_info < (3, 9))"], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Fail(f"检查 Python：运行 {python} 失败（{e}）。")
+    if r.returncode:
+        raise Fail(f"检查 Python：{python} 不能正常运行，或版本低于 3.9。请运行 install.sh update --python <完整路径> 换一个。")
+
+
 def shell_env() -> dict:
     """用户平时开终端时的环境变量（写在 .zshrc 之类文件里的）。"""
     shell = os.environ.get("SHELL") or "/bin/zsh"
@@ -244,7 +256,7 @@ runpy.run_module("hub.cli", run_name="__main__", alter_sys=True)' "$@"
 """, 0o755)
 
 
-def install_program(claude: str) -> None:
+def install_program(claude: str, python: str) -> None:
     """程序副本、hub 命令、skill、开机自启。不碰数据。"""
     replace_dir(APP, fill_app)
     install_command()
@@ -255,7 +267,7 @@ def install_program(claude: str) -> None:
     log = str(DATA / "logs/hub.log")
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     write(PLIST, plistlib.dumps({
-        "Label": LABEL, "ProgramArguments": ["/usr/bin/python3", "-m", "hub.main"], "WorkingDirectory": str(APP),
+        "Label": LABEL, "ProgramArguments": [python, "-m", "hub.main"], "WorkingDirectory": str(APP),
         "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
         "StandardOutPath": log, "StandardErrorPath": log, "EnvironmentVariables": env,
     }).decode(), 0o644)
@@ -363,7 +375,7 @@ def setup(claude: str, name: str, aliases: list, server: str, token: str, others
     if r.returncode:
         (DATA / "config.json").unlink()
         raise Fail(f"核对配置：刚写好的配置读不通过（{r.stderr.strip().splitlines()[-1]}）。这是程序问题，请反馈。")
-    install_program(claude)
+    install_program(claude, DEFAULTS["python"])
     return me
 
 
@@ -479,16 +491,20 @@ def cmd_update(a) -> int:
         raise Fail(f"检查 claude：配置里记的 {claude} 已经不存在。请在终端运行 command -v claude，"
                    f"把结果填到 {DATA / 'config.json'} 的 claude_bin 一项，再运行 update。")
     check_version(claude)
+    python = a.python or cfg.get("python", DEFAULTS["python"])
+    check_python(python)
     model_env = find_model_env()
     if not model_env and (DATA / "claude_env.json").is_file():
         print(f"这次没找到第三方模型的设置，沿用上次存的。要改回官方账号就删掉 {DATA / 'claude_env.json'}。")
     save_model_env(model_env)
     added = {k: v for k, v in DEFAULTS.items() if k not in cfg}
-    if added:  # 新版程序多了配置项；已有的一律不动
-        write_json(DATA / "config.json", {**cfg, **added})
+    new = {**cfg, **added, "python": python}
+    if new != cfg:  # 新版程序多了配置项，或者这次指定了 Python；其他已有的一律不动
+        write_json(DATA / "config.json", new)
+    if added:
         print(f"配置里补上了新增的项：{'、'.join(added)}")
     settle_croc()
-    install_program(claude)
+    install_program(claude, python)
     return finish()
 
 
@@ -523,7 +539,8 @@ def main(argv: list) -> int:
     sub.choices["invite"].add_argument("--out", required=True, help="邀请文件存到哪")
     add("join", cmd_join, "用邀请文件安装").add_argument("invite", help="邀请文件")
     add("register", cmd_register, "登记新成员").add_argument("json", help="对方给的那一行")
-    add("update", cmd_update, "更新程序并重启")
+    add("update", cmd_update, "更新程序并重启").add_argument(
+        "--python", help="后台程序改用哪个 Python（完整路径，3.9 以上）；记进配置，以后更新沿用")
     add("uninstall", cmd_uninstall, "卸载（保留数据）")
 
     a = ap.parse_args(["uninstall"] + argv[1:] if argv[:1] == ["--uninstall"] else argv)

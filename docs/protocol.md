@@ -49,6 +49,9 @@ info 和 admin 都只能指认「哪句人话」「发给谁」，写不了正�
 - 不许开放：主目录本身、`/`、数据目录、`~/.ssh`、`~/.claude`、`~/Library`，以及包含它们的上级目录。路径先解析软链接。
 - `decide(who: str, folder: str) -> str`：`"auto"`（免审批）/ `"ask"` / `"deny"`（没开放）。`folder` 可以是开放文件夹的子目录。
 
+### `hub/talks.py`
+`export(folder, dest) -> int`：把 cwd 在这个文件夹里的 Claude 对话抽成纯文字（人和 Claude 说的话，不含工具输入输出和子代理），放进任务的临时目录，任务结束一起删掉。原始记录不放开。
+
 ### `hub/gate.py`（A2）
 - `ask(task: dict, folder: str, model: str, timeout: int) -> str`：运行 `approval_cmd`，返回 `"approved"` / `"rejected"` / `"timeout"`。
 - 审批命令约定：标准输入收到 JSON `{"id","from","text","folder","model","timeout"}`；退出码 0 批准、1 驳回、2 超时，其他抛 `HubError`。

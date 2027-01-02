@@ -283,6 +283,22 @@ class InstallTest(unittest.TestCase):
         self.assertIn("patrol_sec", self.ok(a.run("update")).stdout)  # 新增的配置项补上，改过的不动
         self.assertEqual((a.json("config.json")["patrol_sec"], a.json("config.json")["admin_model"]), (600, "haiku"))
 
+    def test_update_python(self):
+        a = self.a
+        self.ok(self.init())
+        used = lambda: plistlib.loads(a.plist.read_bytes())["ProgramArguments"][0]
+        self.assertEqual((used(), a.json("config.json")["python"]), ("/usr/bin/python3",) * 2)
+        other, old = self.root / "别的 python", self.root / "旧 python"
+        script(other, '#!/bin/sh\nexec /usr/bin/python3 "$@"\n')
+        script(old, "#!/bin/sh\nexit 1\n")
+        self.ok(a.run("update", "--python", str(other)))
+        self.assertEqual((used(), a.json("config.json")["python"]), (str(other),) * 2)
+        self.ok(a.run("update"))  # 不再指定也沿用
+        self.assertEqual(used(), str(other))
+        for wrong in (old, self.root / "没有", "python3"):
+            self.bad(a.run("update", "--python", str(wrong)), "检查 Python")
+        self.assertEqual((used(), a.json("config.json")["python"]), (str(other),) * 2)
+
     def test_uninstall_refuses_unmarked_or_link(self):
         a = self.a
         self.ok(self.init())

@@ -1,5 +1,4 @@
 """claude-hub 自检。一行一项：✓ 正常、✗ 有问题（附怎么修）、! 提醒。有 ✗ 时退出码为 1。"""
-import ctypes
 import json
 import os
 import shutil
@@ -128,12 +127,13 @@ def croc() -> str:
     return "可以传大文件"
 
 
-def program_path() -> str:
-    """当前这个 Python 实际运行的程序；在 .app 里就给 .app。"""
-    buf = ctypes.create_string_buffer(4096)
-    n = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pidpath(os.getpid(), buf, len(buf))
-    need(n > 0, "查不到 Python 程序的实际位置")
-    p = Path(os.fsdecode(buf.value))
+def program_path(python: str) -> str:
+    """这个 Python 实际运行的程序；在 .app 里就给 .app。"""
+    code = ("import ctypes, os; b = ctypes.create_string_buffer(4096); "
+            "ctypes.CDLL('/usr/lib/libSystem.B.dylib').proc_pidpath(os.getpid(), b, 4096); print(os.fsdecode(b.value))")
+    r = subprocess.run([python, "-c", code], capture_output=True, text=True, timeout=30)
+    need(r.returncode == 0 and r.stdout.strip(), f"查不到 {python} 的实际位置")
+    p = Path(r.stdout.strip())
     return str(next((d for d in (p, *p.parents) if d.suffix == ".app"), p))
 
 
@@ -145,8 +145,9 @@ def protected_folders():
            if any(os.path.realpath(x["path"]) == r or os.path.realpath(x["path"]).startswith(r + "/") for r in roots)]
     if not hit:
         return None
-    return (f"你开放了 {'、'.join(hit)}，后台程序默认读不了。请打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，"
-            f"点 +，按 ⌘⇧G 粘贴 {program_path()} 并打开开关，然后运行 install.sh update 重启。"
+    program = program_path(core.load_config()["python"])
+    return (f"你开放了 {'、'.join(hit)}，后台程序要有权限才读得了。已经给过下面这个程序权限的，不用再做；没给过的，请打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，"
+            f"点 +，按 ⌘⇧G 粘贴 {program} 并打开开关，然后运行 install.sh update 重启。"
             "注意：这样所有用这个 Python 跑的后台程序都能读你的磁盘。")
 
 
