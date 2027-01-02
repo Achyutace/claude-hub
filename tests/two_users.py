@@ -53,7 +53,7 @@ class User:
             "admin_model": "sonnet", "super_model": "sonnet", "worker_model": "sonnet",
             "approval_cmd": [PY, str(self.w.approver), str(self.answer)], "approval_timeout_sec": 20,
             "heartbeat_sec": 2, "stepdown_sec": 6, "takeover_sec": 9, "patrol_sec": 3600, "resend_sec": 4,
-            "task_timeout_sec": 150, "resident_max_turns": 200, "worker_network_allow": [], "worker_extra_read": []}))
+            "task_timeout_sec": 150, "resident_max_turns": 200, "worker_network_allow": [], "worker_extra_read": [], "update_repo": ""}))
 
     def start(self):
         self.proc = subprocess.Popen([PY, "-m", "hub.main"], env=self.env, cwd=str(ROOT),

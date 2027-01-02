@@ -120,7 +120,7 @@ class FourHubs(unittest.TestCase):
         cfg = {"server": self.net.url, "claude_bin": str(claude), "python": "/usr/bin/python3", "admin_model": "sonnet",
                "super_model": "opus", "worker_model": "sonnet", "approval_cmd": ["/usr/bin/false"], "approval_timeout_sec": 5,
                "heartbeat_sec": 1, "stepdown_sec": 4, "takeover_sec": 5, "patrol_sec": 9999, "resend_sec": 2,
-               "task_timeout_sec": 60, "resident_max_turns": 200, "worker_network_allow": [], "worker_extra_read": []}
+               "task_timeout_sec": 60, "resident_max_turns": 200, "worker_network_allow": [], "worker_extra_read": [], "update_repo": ""}
         for p in self.people:
             h = self.root / p
             self.entry[p] = {**entry(p, since=len(self.entry) + 1), "pubkey": sign.keygen(h)}

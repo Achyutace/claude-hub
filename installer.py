@@ -1,4 +1,4 @@
-"""claude-hub 安装程序：init / invite / join / register / update / uninstall。一般通过 install.sh 运行。"""
+"""claude-hub 安装程序：init / invite / join / register / remove / update / auto-update / uninstall。一般通过 install.sh 运行。"""
 import argparse
 import json
 import os
@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # 不在源码目录里留缓存
@@ -22,6 +23,11 @@ CMD = USER_HOME / ".local/bin/hub"
 SKILL = USER_HOME / ".claude/skills/claude-hub"
 LABEL = "com.claude-hub.hub"
 PLIST = USER_HOME / "Library/LaunchAgents" / (LABEL + ".plist")
+UPDATE_LABEL = "com.claude-hub.update"   # 每天自动更新的定时任务，hub/main.py 也用这个名字
+UPDATE_PLIST = USER_HOME / "Library/LaunchAgents" / (UPDATE_LABEL + ".plist")
+UPDATE_AT = {"Hour": 5, "Minute": 0}     # 那时睡着的电脑，醒来后补跑
+CLONE = USER_HOME / ".local/share/claude-hub-src"  # 自动更新自己用的一份源码，不碰主人下载的那份
+RETRY_SEC, BUSY_SEC, BUSY_TRIES = 60, 60, 180
 MARK = ".claude-hub-app"                 # 目录里有它，才认作是我们装的、可以删
 CMD_MARK = "# claude-hub-command"        # hub 命令里的标记行
 BEAT_TOPIC = "hub-beat"                  # 频道名规则和 server/setup.sh 一致
@@ -32,6 +38,7 @@ DEFAULTS = {
     "approval_timeout_sec": 1800, "heartbeat_sec": 60, "stepdown_sec": 120, "takeover_sec": 180,
     "patrol_sec": 600, "resend_sec": 3600, "task_timeout_sec": 3600, "resident_max_turns": 200,
     "worker_network_allow": [], "worker_extra_read": [],
+    "update_repo": "https://github.com/Achyutace/claude-hub.git",  # 自动更新从哪里拿；改成空就不自动更新
 }
 HUB_MODULES = "__init__ core sign origin bus ntfy files access gate run resident admin lease super cli main roster talks".split()
 MIN_CLAUDE = (2, 1, 358)                 # 文件夹隔离是在这个版本上实测的，更旧的可能不认那些设置
@@ -243,6 +250,32 @@ def fill_app(to: Path) -> None:
             shutil.copytree(SRC / item, to / item, ignore=skip)
         else:
             shutil.copy2(SRC / item, to / item)
+    version = git_version(SRC)
+    if version:
+        (to / "VERSION").write_text(json.dumps(version), encoding="utf-8")
+
+
+def git(where: Path, *args, env=None) -> str:
+    try:
+        r = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, timeout=300, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Fail(f"运行 git {args[0]}：失败（{e}）。")
+    if r.returncode:
+        raise Fail(f"运行 git {args[0]}：{(r.stderr.strip().splitlines() or ['没有说原因'])[-1]}")
+    return r.stdout.strip()
+
+
+def git_version(src: Path):
+    """[提交时间, 提交编号]；不是用 git 下载的返回 None。"""
+    if not (src / ".git").exists():
+        return None
+    ts, commit = git(src, "log", "-1", "--format=%ct %H").split()
+    return [int(ts), commit]
+
+
+def app_version():
+    f = APP / "VERSION"
+    return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
 
 
 def install_command() -> None:
@@ -273,6 +306,21 @@ def install_program(claude: str, python: str) -> None:
         "StandardOutPath": log, "StandardErrorPath": log, "EnvironmentVariables": env,
     }).decode(), 0o644)
     restart()
+    install_updater({**env, "CLAUDE_HUB_AUTO": "1"})
+
+
+def install_updater(env: dict) -> None:
+    log = str(DATA / "logs/update.log")
+    text = plistlib.dumps({
+        "Label": UPDATE_LABEL, "ProgramArguments": ["/usr/bin/python3", str(APP / "installer.py"), "auto-update"],
+        "StartCalendarInterval": UPDATE_AT, "StandardOutPath": log, "StandardErrorPath": log, "EnvironmentVariables": env,
+    }).decode()
+    if UPDATE_PLIST.is_file() and UPDATE_PLIST.read_text(encoding="utf-8") == text and loaded(UPDATE_LABEL):
+        return
+    write(UPDATE_PLIST, text, 0o644)
+    if os.environ.get("CLAUDE_HUB_AUTO") and loaded(UPDATE_LABEL):
+        return  # 正由这个定时任务跑着，重装它等于杀掉自己；新设置下次登录生效
+    start(UPDATE_LABEL, UPDATE_PLIST)
 
 
 def launchctl(*args):
@@ -282,11 +330,15 @@ def launchctl(*args):
         raise Fail(f"管理后台程序：运行 launchctl 失败（{e}）。")
 
 
-def stop() -> None:
-    target = f"gui/{os.getuid()}/{LABEL}"
+def loaded(label: str) -> bool:
+    return launchctl("print", f"gui/{os.getuid()}/{label}").returncode == 0
+
+
+def stop(label: str = LABEL) -> None:
+    target = f"gui/{os.getuid()}/{label}"
     out = launchctl("bootout", target)  # 本来就没在跑时它会报错，属正常；以下面的查询结果为准
     end = time.time() + 15
-    while launchctl("print", target).returncode == 0:  # bootout 是异步的，要等它真的没了
+    while loaded(label):  # bootout 是异步的，要等它真的没了
         if time.time() > end:
             raise Fail(f"停止后台程序：等了 15 秒它还在（{out.stderr.strip()}）。请注销或重启电脑后重试。")
         time.sleep(0.3)
@@ -295,8 +347,12 @@ def stop() -> None:
 def restart() -> None:
     if not PLIST.is_file():
         raise Fail(f"启动后台程序：没有 {PLIST}。请运行 install.sh update。")
-    stop()
-    r = launchctl("bootstrap", f"gui/{os.getuid()}", str(PLIST))
+    start(LABEL, PLIST)
+
+
+def start(label: str, plist: Path) -> None:
+    stop(label)
+    r = launchctl("bootstrap", f"gui/{os.getuid()}", str(plist))
     if r.returncode:
         raise Fail(f"启动后台程序：系统拒绝了（代码 {r.returncode}：{r.stderr.strip()}）。"
                    "请在本机桌面的终端里运行 install.sh update 重试。")
@@ -528,16 +584,105 @@ def cmd_update(a) -> int:
     return finish()
 
 
+# ---------- 每天自动更新 ----------
+def git_env() -> dict:
+    """后台没有终端里设的代理，补上；终端也没设就用系统设置里的。"""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    for k, v in urllib.request.getproxies().items():
+        if k in ("http", "https"):
+            env[f"{k}_proxy"] = v
+    env.update({k: v for k, v in shell_env().items() if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")})
+    return env
+
+
+def fetch_source(repo: str) -> None:
+    """把自动更新用的那份源码拉到最新。刚睡醒时网络可能还没通，多试几次。"""
+    env = git_env()
+    for left in (2, 1, 0):
+        try:
+            if CLONE.is_dir():
+                git(CLONE, "remote", "set-url", "origin", repo)
+                git(CLONE, "pull", "--ff-only", "-q", env=env)
+            else:
+                work = Path(tempfile.mkdtemp(dir=str(CLONE.parent), prefix=".claude-hub-src-"))
+                try:
+                    git(work, "clone", "-q", repo, "new", env=env)
+                    (work / "new/.git" / MARK).write_text("claude-hub 自动更新用的源码，卸载时会删掉。\n", encoding="utf-8")
+                    os.rename(work / "new", CLONE)
+                finally:
+                    shutil.rmtree(work)  # 只删本函数刚建的临时目录
+            return
+        except Fail:
+            if not left:
+                raise
+            time.sleep(RETRY_SEC)
+
+
+def check_clone() -> None:
+    if CLONE.is_symlink() or (CLONE.exists() and not (CLONE / ".git" / MARK).is_file()):
+        raise Fail(f"检查源码位置：{CLONE} 已经存在，但不是自动更新建的，不敢动它。请自己挪走。")
+
+
+def wait_idle(store) -> None:
+    """更新要重启后台程序，正在做的任务会断掉，所以等它做完。"""
+    for _ in range(BUSY_TRIES):
+        if not store.one("SELECT id FROM tasks WHERE dir='in' AND state='running'"):
+            return
+        time.sleep(BUSY_SEC)
+    raise Fail("等任务做完：一直有别人派来的任务在做，这次没更新，明天再试。")
+
+
+def auto_update(store) -> None:
+    repo = installed().get("update_repo", DEFAULTS["update_repo"])
+    if not repo:
+        return print("自动更新是关着的。")
+    check_clone()
+    fetch_source(repo)
+    new, old = git_version(CLONE), app_version()
+    if old and old[0] >= new[0]:
+        return print(f"已经是最新：{old[1][:8]}")
+    wait_idle(store)
+    r = subprocess.run([str(CLONE / "install.sh"), "update"], capture_output=True, text=True, timeout=900)
+    print(r.stdout + r.stderr)
+    if r.returncode:
+        why = [x.strip() for x in (r.stdout + r.stderr).splitlines() if "✗" in x or x.startswith("失败")]
+        what = "新版装上了，但自检没通过" if app_version() == new else "新版没装上，还是旧的"
+        raise Fail(f"安装新版 {new[1][:8]}：{what}。{' '.join(why)[:500]}")
+    store.event("update", f"已自动更新到 {new[1][:8]}")
+
+
+def cmd_auto_update(a) -> int:
+    print(time.strftime("\n[%Y-%m-%d %H:%M:%S] 检查更新"))
+    installed()
+    from hub.core import Store
+    store = Store()
+    try:
+        auto_update(store)
+    except Exception as e:  # 没人盯着这个进程，任何失败都要传到主人那里；同一个原因只说一次
+        text = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
+        print(f"失败：{text}", file=sys.stderr)
+        if store.get("update.failed") != text:
+            store.put("update.failed", text)
+            store.event("error", f"自动更新失败：{text}")
+            store.tell(f"claude-hub 自动更新失败：{text}")
+        return 1
+    store.put("update.failed", None)
+    return 0
+
+
 def cmd_uninstall(a) -> int:
     check_ours()
+    check_clone()
+    stop(UPDATE_LABEL)
     stop()
-    if PLIST.is_file():
-        PLIST.unlink()
+    for f in (PLIST, UPDATE_PLIST):
+        if f.is_file():
+            f.unlink()
     if CMD.is_file():
         CMD.unlink()
-    for d in (APP, SKILL):
+    for d in (APP, SKILL, CLONE):
         if d.is_dir():
-            shutil.rmtree(d)  # check_ours 已确认：固定路径、不是软链接、有标记
+            shutil.rmtree(d)  # 上面已确认：固定路径、不是软链接、有标记
     print(f"已卸载。你的数据（钥匙、口令、记录）还留在 {DATA}，确定不要了请自己删掉。")
     return 0
 
@@ -562,6 +707,7 @@ def main(argv: list) -> int:
     add("remove", cmd_remove, "把成员移出名册").add_argument("name", help="名字")
     add("update", cmd_update, "更新程序并重启").add_argument(
         "--python", help="后台程序改用哪个 Python（完整路径，3.9 以上）；记进配置，以后更新沿用")
+    add("auto-update", cmd_auto_update, "有新版就下载并更新（每天自动运行）")
     add("uninstall", cmd_uninstall, "卸载（保留数据）")
 
     a = ap.parse_args(["uninstall"] + argv[1:] if argv[:1] == ["--uninstall"] else argv)

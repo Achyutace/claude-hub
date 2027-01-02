@@ -29,7 +29,7 @@ CONFIG_KEYS = {
     "approval_cmd": list, "approval_timeout_sec": int,
     "heartbeat_sec": int, "stepdown_sec": int, "takeover_sec": int, "patrol_sec": int,
     "resend_sec": int, "task_timeout_sec": int, "resident_max_turns": int,
-    "worker_network_allow": list, "worker_extra_read": list,
+    "worker_network_allow": list, "worker_extra_read": list, "update_repo": str,
 }
 
 

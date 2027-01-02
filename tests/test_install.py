@@ -8,6 +8,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -24,14 +25,16 @@ home = os.environ["HOME"]
 args = sys.argv[1:]
 with open(home + "/launchctl.log", "a") as f:
     f.write(" ".join(args) + "\\n")
-flag = home + "/launchctl.loaded"
+flag = home + "/launchctl.loaded" + (".update" if "claude-hub.update" in args[-1] else "")
 if args[0] == "print":
     sys.exit(0 if os.path.exists(flag) else 113)
 if args[0] == "bootout":
     if not os.path.exists(flag):
         sys.exit(3)
     os.remove(flag)
-if args[0] == "bootstrap":
+if args[0] == "bootstrap" and "claude-hub.update" in args[2]:
+    open(flag, "w").close()
+elif args[0] == "bootstrap":
     with open(args[2], "rb") as f:
         data = plistlib.load(f)["EnvironmentVariables"]["CLAUDE_HUB_HOME"]
     db = sqlite3.connect(data + "/hub.db")
@@ -278,7 +281,8 @@ class InstallTest(unittest.TestCase):
         other = a.home / ".claude/skills/别人的"
         other.mkdir()
         self.ok(a.run("--uninstall"))
-        for p in (a.app, a.cmd, a.skill, a.plist, a.home / "launchctl.loaded"):
+        for p in (a.app, a.cmd, a.skill, a.plist, a.home / "launchctl.loaded", a.home / "launchctl.loaded.update",
+                  a.plist.with_name("com.claude-hub.update.plist")):
             self.assertFalse(p.exists(), p)
         self.assertTrue(other.is_dir())
         self.assertEqual(a.snapshot(), before)
@@ -289,6 +293,74 @@ class InstallTest(unittest.TestCase):
         (a.data / "config.json").write_text(json.dumps(cfg))
         self.assertIn("patrol_sec", self.ok(a.run("update")).stdout)  # 新增的配置项补上，改过的不动
         self.assertEqual((a.json("config.json")["patrol_sec"], a.json("config.json")["admin_model"]), (600, "haiku"))
+
+    def test_auto_update(self):
+        """真 git、假 launchd：有新版才装，做着任务就等，失败告诉主人一次。"""
+        a, repo = self.a, self.root / "远端 仓库"
+        p = self.src / "installer.py"
+        p.write_text(p.read_text().replace("RETRY_SEC, BUSY_SEC, BUSY_TRIES = 60, 60, 180", "RETRY_SEC, BUSY_SEC, BUSY_TRIES = 0, 0, 3"))
+        shutil.copytree(self.src, repo)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                                  capture_output=True, text=True, env={**a.env, "GIT_COMMITTER_DATE": f"{self.clock} +0000"}).stdout.strip()
+
+        def commit():
+            self.clock += 10
+            git("add", "-A")
+            git("commit", "-q", "-m", "x")
+            return git("rev-parse", "HEAD")
+
+        def auto():
+            return subprocess.run(["/usr/bin/python3", str(a.app / "installer.py"), "auto-update"], capture_output=True, text=True,
+                                  env={**a.env, "CLAUDE_HUB_HOME": str(a.data), "CLAUDE_HUB_AUTO": "1"}, timeout=90)
+
+        def sql(q):
+            with sqlite3.connect(str(a.data / "hub.db")) as db:
+                return db.execute(q).fetchall()
+
+        self.clock = 1700000000
+        git("init", "-q", "-b", "main")
+        commit()
+        self.ok(self.init())
+        job = plistlib.loads(a.plist.with_name("com.claude-hub.update.plist").read_bytes())
+        self.assertEqual(job["ProgramArguments"][1:], [str(a.app / "installer.py"), "auto-update"])
+        self.assertEqual(job["StartCalendarInterval"], {"Hour": 5, "Minute": 0})
+        cfg = a.json("config.json")
+        (a.data / "config.json").write_text(json.dumps({**cfg, "update_repo": str(repo)}))
+        self.ok(auto())  # 不是用 git 装的，没有版本记录：更新一次就有了
+        (repo / "hub/files.py").write_text("# 新版\n")
+        new = commit()
+        self.ok(auto())
+        self.assertEqual((a.app / "hub/files.py").read_text(), "# 新版\n")
+        self.assertEqual(json.loads((a.app / "VERSION").read_text())[1], new)
+        log = (a.home / "launchctl.log").read_text()
+        self.assertEqual(log.count("com.claude-hub.update.plist"), 1)  # 更新时不能把自己这个定时任务重装
+        self.assertIn("已经是最新", self.ok(auto()).stdout)
+        self.assertEqual((a.home / "launchctl.log").read_text(), log)
+        # 有任务在做：不打断，说一次
+        (repo / "hub/files.py").write_text("# 更新的\n")
+        commit()
+        sql("INSERT INTO tasks(id,dir,peer,text,state,created,updated) VALUES('t','in','bob','x','running',0,0)")
+        for _ in range(2):
+            self.bad(auto(), "等任务做完")
+        self.assertEqual(len(sql("SELECT * FROM news")), 1)
+        self.assertEqual((a.app / "hub/files.py").read_text(), "# 新版\n")
+        sql("DELETE FROM tasks")
+        self.ok(auto())
+        self.assertEqual((a.app / "hub/files.py").read_text(), "# 更新的\n")
+        # 新版是坏的：没装上，旧的照常
+        (repo / "hub/files.py").unlink()
+        commit()
+        self.bad(auto(), "新版没装上")
+        self.assertTrue((a.app / "hub/files.py").is_file())
+        # 仓库连不上；关掉自动更新
+        (a.data / "config.json").write_text(json.dumps({**cfg, "update_repo": str(self.root / "没有")}))
+        self.bad(auto(), "运行 git pull")
+        (a.data / "config.json").write_text(json.dumps({**cfg, "update_repo": ""}))
+        self.assertIn("关着", self.ok(auto()).stdout)
+        self.ok(a.run("uninstall"))
+        self.assertFalse((a.home / ".local/share/claude-hub-src").exists())
 
     def test_update_python(self):
         a = self.a

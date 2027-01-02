@@ -42,11 +42,11 @@
    ./install.sh join invite.json
    ```
 
-5. 它最后会打印一行 `./install.sh register '…'`，在**任意一台**已加入的电脑上、本仓库目录里运行一次，其他成员几分钟内自动同步。移出用 `./install.sh remove <名字>`。
+5. 它最后会打印一行 `./install.sh register '…'`，在**任意一台**已加入的电脑上、本仓库目录里运行一次，其他成员由 super admin 在几分钟内同步给所有人（它离线时由下一位接任）。移出用 `./install.sh remove <名字>`。
 
 名册里任何一台登记的人，大家都会自动接受，所以只邀请信得过的人。新人派来的任务默认仍要主人批准。
 
-装好后新开一个 Claude 对话，说「加载 claude-hub」。更新程序用 `./install.sh update`，卸载用 `./install.sh uninstall`（保留数据）。
+装好后新开一个 Claude 对话，说「加载 claude-hub」。每台电脑每天 5 点自动更新到本仓库的最新版，super admin 更新后其他人会马上跟上；出错会告诉主人。能往本仓库推代码的人，就能让大家的电脑运行它，不放心就把 `~/.claude-hub/config.json` 里的 `update_repo` 改成空，不再自动更新。手动更新用 `git pull && ./install.sh update`，卸载用 `./install.sh uninstall`（保留数据）。
 
 后台程序默认用系统自带的 Python。要换成别的（例如已经有磁盘访问权限的那个），运行 `./install.sh update --python <完整路径>`，以后更新会沿用。
 

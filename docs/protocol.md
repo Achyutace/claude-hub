@@ -50,9 +50,14 @@ info 和 admin 都只能指认「哪句人话」「发给谁」，写不了正�
 - `decide(who: str, folder: str) -> str`：`"auto"`（免审批）/ `"ask"` / `"deny"`（没开放）。`folder` 可以是开放文件夹的子目录。
 
 ### `hub/roster.py`
-- 心跳带名册指纹 `roster`；指纹不同就互发 `roster` 消息（`{"members","removed"}`），同一对指纹只发一次。旧版心跳没有指纹，不发。
+- 心跳带名册指纹 `roster`；指纹不同就发 `roster` 消息（`{"members","removed"}`）。由现任 super admin 汇总分发：只在一方是 super 时发；还没有 super、或对方自称 super 而本机不认识现任时也发，同一对指纹只发一次。旧版心跳没有指纹，不发。
 - `merge`：成员取并集，移出的（按公钥）取并集，移出压过登记；顺序（接任顺序）按加入时间 `since` 排，旧名册没有就按位置当作 1、2、3。合并与先后无关，不依赖谁是 super。同步不许改已有成员的名字和公钥，也不许移出本机，只告诉主人。
 - 就地更新，不重启后台程序，正在做的任务不受影响。
+
+### 自动更新
+- `installer.py auto-update`：launchd 任务 `com.claude-hub.update` 每天 5:00 跑。源码用单独的一份（`~/.local/share/claude-hub-src`），拉取后运行其中的 `install.sh update`。已装的提交时间不早于远端就不动；等正在做的任务结束；失败告诉主人，同一原因只说一次。
+- `VERSION`（程序目录）= `[提交时间, 提交编号]`，随心跳的 `ver` 发出。听到现任 super 的版本更新，就启动本机的更新任务（同一版只试一次）；super 听到别人的更新也一样。super 发现谁落后超过一天，告诉自己的主人。
+- 心跳只能触发「去官方仓库看一眼」，不能指定从哪里下载。
 
 ### `hub/talks.py`
 `export(folder, dest) -> int`：把 cwd 在这个文件夹里的 Claude 对话抽成纯文字（人和 Claude 说的话，不含工具输入输出和子代理），放进任务的临时目录，任务结束一起删掉。原始记录不放开。

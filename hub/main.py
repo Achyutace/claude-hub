@@ -3,8 +3,10 @@
 主循环只记账和分派，慢的事（admin 判断、审批、干活、传文件）都在各自线程里，不挡心跳。
 """
 import json
+import os
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -21,6 +23,14 @@ from .super import Super
 
 STATE_WORDS = {"waiting_approval": "正在等对方批准", "running": "开始做了", "rejected": "被对方驳回了",
                "approval_timeout": "对方一直没有批，先搁着了"}
+UPDATER = "com.claude-hub.update"  # installer.py 装的定时任务
+LAG_SEC = 86400                    # 落后这么久还没跟上，才告诉主人
+
+
+def my_version():
+    """安装时记下的 [提交时间, 提交编号]；不是用 git 装的没有。"""
+    f = Path(__file__).resolve().parent.parent / "VERSION"
+    return json.loads(f.read_text()) if f.is_file() else None
 
 
 class Hub:
@@ -35,6 +45,7 @@ class Hub:
         self.lease_lock = threading.Lock()
         self.super_starting = False
         self.roster_lock, self.synced = threading.Lock(), {}  # 对方名字 → 上次发名册时双方的指纹
+        self.version = my_version()
         self.beats, self.known_offline = {}, set()
         self.folder_locks, self.folder_guard = {}, threading.Lock()
         self.halt = threading.Event()
@@ -67,8 +78,14 @@ class Hub:
         if t == "beat":
             with self.lease_lock:
                 self.lease.seen(peer, b["is_super"], b["super_ok"])
+                boss = self.lease.current()
             self.beats[peer] = {"ts": time.time(), **b}
-            self.offer_roster(peer, b.get("roster"))
+            if peer != self.me:
+                # 名册由 super admin 汇总分发：只和它对。还不认识它的新人，先和自称是的、或随便谁对上
+                if boss in (self.me, peer, None) or b["is_super"]:
+                    self.offer_roster(peer, b.get("roster"))
+                if boss in (self.me, peer):
+                    self.follow_version(peer, b.get("ver"), boss == self.me)
             return
         if t == "ack":
             self.store.run("UPDATE tasks SET state='acked' WHERE id=? AND dir='out' AND state='sent'", (b["ref"],))
@@ -98,7 +115,7 @@ class Hub:
     # ---------- 名册 ----------
     def offer_roster(self, peer: str, theirs) -> None:
         """心跳里的指纹和我的不一样，就把我的名册发给他。旧版程序没有指纹，也不认这种消息，不发。"""
-        if peer == self.me or not theirs:
+        if not theirs:
             return
         with self.roster_lock:
             pair = (theirs, rosters.fingerprint(self.roster))
@@ -136,6 +153,34 @@ class Hub:
             if self.store.get(f"roster.told.{n}") is None:
                 self.store.put(f"roster.told.{n}", True)
                 self.store.tell(f"同步名册时发现：{n}（来自 {peer}）。")
+
+    # ---------- 版本 ----------
+    def follow_version(self, peer: str, theirs, i_am_super: bool) -> None:
+        """跟着 super admin 的版本走；super 自己见到更新的也去更新，并盯着谁一直没跟上。"""
+        if not self.version:
+            return
+        if theirs and theirs[0] > self.version[0]:
+            if self.store.get("update.kicked") != theirs[1]:  # 同一版只试一次，装不上也不会反复重启
+                self.store.put("update.kicked", theirs[1])
+                self.bg("自动更新", self.start_updater)
+        if not i_am_super:
+            return
+        key, lag = f"update.lag.{peer}", bool(not theirs or theirs[0] < self.version[0])
+        seen = self.store.get(key)
+        if not lag:
+            if seen:
+                self.store.put(key, None)
+        elif not seen:
+            self.store.put(key, {"since": time.time(), "told": False})
+        elif not seen["told"] and time.time() - seen["since"] > LAG_SEC:
+            self.store.put(key, {**seen, "told": True})
+            self.store.tell(f"{peer} 的 claude-hub 超过一天没跟上新版。要在那台电脑的仓库目录里运行一次：git pull && ./install.sh update")
+
+    def start_updater(self) -> None:
+        r = subprocess.run(["launchctl", "kickstart", f"gui/{os.getuid()}/{UPDATER}"], capture_output=True, text=True, timeout=30)
+        if r.returncode:
+            raise HubError(f"启动更新任务：系统拒绝了（{r.stderr.strip()}）")
+        self.store.event("update", "发现新版，开始更新")
 
     def take_result(self, peer: str, task: dict, b: dict) -> None:
         got = [str(files.get(r, HOME / "files" / task["id"][:8])) for r in b["files"]]
@@ -329,7 +374,8 @@ class Hub:
             is_super = self.lease.is_super
         with self.roster_lock:
             mark = rosters.fingerprint(self.roster)
-        self.bus.beat(make_msg("beat", self.me, "*", {"roster": mark, "admin_ok": self.admin.ok(), "is_super": is_super,
+        ver = {"ver": self.version} if self.version else {}
+        self.bus.beat(make_msg("beat", self.me, "*", {**ver, "roster": mark, "admin_ok": self.admin.ok(), "is_super": is_super,
                                                       "super_ok": self.super.ok() or self.super_starting if is_super else True}))
 
     def patrol(self) -> None:
