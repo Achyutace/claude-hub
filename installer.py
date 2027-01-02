@@ -306,7 +306,7 @@ def install_program(claude: str, python: str) -> None:
         "StandardOutPath": log, "StandardErrorPath": log, "EnvironmentVariables": env,
     }).decode(), 0o644)
     restart()
-    install_updater({**env, "CLAUDE_HUB_AUTO": "1"})
+    install_updater({**env, "CLAUDE_HUB_AUTO": "1", "PATH": f"{CMD.parent}:{env['PATH']}"})  # 自检要找得到 hub 命令
 
 
 def install_updater(env: dict) -> None:
@@ -645,7 +645,7 @@ def auto_update(store) -> None:
     r = subprocess.run([str(CLONE / "install.sh"), "update"], capture_output=True, text=True, timeout=900)
     print(r.stdout + r.stderr)
     if r.returncode:
-        why = [x.strip() for x in (r.stdout + r.stderr).splitlines() if "✗" in x or x.startswith("失败")]
+        why = [x.strip() for x in (r.stdout + r.stderr).splitlines() if x.strip().startswith(("✗", "失败"))]
         what = "新版装上了，但自检没通过" if app_version() == new else "新版没装上，还是旧的"
         raise Fail(f"安装新版 {new[1][:8]}：{what}。{' '.join(why)[:500]}")
     store.event("update", f"已自动更新到 {new[1][:8]}")

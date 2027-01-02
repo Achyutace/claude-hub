@@ -313,7 +313,7 @@ class InstallTest(unittest.TestCase):
 
         def auto():
             return subprocess.run(["/usr/bin/python3", str(a.app / "installer.py"), "auto-update"], capture_output=True, text=True,
-                                  env={**a.env, "CLAUDE_HUB_HOME": str(a.data), "CLAUDE_HUB_AUTO": "1"}, timeout=90)
+                                  env={**job["EnvironmentVariables"], "TMPDIR": a.env["TMPDIR"], "SHELL": "/bin/sh"}, timeout=90)
 
         def sql(q):
             with sqlite3.connect(str(a.data / "hub.db")) as db:
